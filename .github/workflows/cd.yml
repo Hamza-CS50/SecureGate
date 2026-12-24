@@ -83,7 +83,7 @@ jobs:
 
       - name: Scan pushed image digest with Trivy
         if: env.ROLLBACK_INPUT == ''
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
           format: table
