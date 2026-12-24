@@ -1,0 +1,13 @@
+# Replace @org/* teams with your actual GitHub teams or usernames.
+# Default owner for all changes merged to main.
+* @org/engineering-reviewers
+
+# Pipeline, governance, and supply-chain changes require Platform + Security approval.
+/.github/ @org/platform-team @org/security-team
+/Dockerfile @org/platform-team @org/security-team
+/docker-compose.yml @org/platform-team
+/.gitleaks.toml @org/security-team
+/deploy/ @org/platform-team @org/sre-team
+/scripts/rollout-gate.mjs @org/platform-team @org/sre-team
+/scripts/verify-edge-cases.mjs @org/platform-team @org/security-team
+/scripts/validate-workflows.mjs @org/platform-team @org/security-team

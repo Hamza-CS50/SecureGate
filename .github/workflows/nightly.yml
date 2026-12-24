@@ -1,0 +1,33 @@
+name: Nightly Regression
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-regression
+  cancel-in-progress: false
+
+jobs:
+  nightly-verify:
+    name: Full Regression & Reproducibility Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Run full lint, unit, edge-case, guard, and workflow checks
+        run: npm run pipeline:local
+
+      - name: Verify reproducible Docker builder & runtime stages
+        run: docker build --target runtime -t app-nightly:check .

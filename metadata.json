@@ -1,0 +1,6 @@
+{
+  "name": "Secure CI/CD Pipeline Blueprint",
+  "description": "Production CI/CD pipeline configuration with fast PR feedback, automated unit and edge-case testing, consistent container environments, supply-chain security, and gradual canary rollouts with automated rollback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

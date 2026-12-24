@@ -1,0 +1,38 @@
+services:
+  # Local production-parity runtime container (matches CD artifact).
+  app:
+    build:
+      context: .
+      target: runtime
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp/nginx:uid=101,gid=101,mode=0755,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  # Consistent local CI execution environment (run: docker compose run --rm ci).
+  ci:
+    build:
+      context: .
+      target: builder
+    command: ["sh", "-c", "npm run pipeline:local"]
+    environment:
+      - CI=true
+    read_only: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    profiles:
+      - ci

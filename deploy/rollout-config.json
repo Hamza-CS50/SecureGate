@@ -1,0 +1,57 @@
+{
+  "service": "app",
+  "artifact": {
+    "promoteImmutableDigest": true,
+    "requireSignedProvenance": true,
+    "requireSbom": true
+  },
+  "sloThresholds": {
+    "maxErrorRate": 0.01,
+    "maxP95LatencyMs": 450,
+    "maxP99LatencyMs": 900,
+    "maxSaturation": 0.85,
+    "minSampleSize": 100
+  },
+  "stages": [
+    {
+      "name": "staging",
+      "trafficPercent": 100,
+      "bakeSeconds": 0,
+      "requiresApproval": false,
+      "runSmokeTests": true,
+      "autoRollbackOnFailure": false
+    },
+    {
+      "name": "canary-5",
+      "trafficPercent": 5,
+      "bakeSeconds": 300,
+      "requiresApproval": true,
+      "runSmokeTests": true,
+      "autoRollbackOnFailure": true
+    },
+    {
+      "name": "canary-25",
+      "trafficPercent": 25,
+      "bakeSeconds": 600,
+      "requiresApproval": false,
+      "runSmokeTests": true,
+      "autoRollbackOnFailure": true
+    },
+    {
+      "name": "canary-50",
+      "trafficPercent": 50,
+      "bakeSeconds": 600,
+      "requiresApproval": false,
+      "runSmokeTests": true,
+      "autoRollbackOnFailure": true
+    },
+    {
+      "name": "production-100",
+      "trafficPercent": 100,
+      "bakeSeconds": 300,
+      "requiresApproval": false,
+      "runSmokeTests": true,
+      "autoRollbackOnFailure": true
+    }
+  ]
+}

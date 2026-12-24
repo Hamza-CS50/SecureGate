@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  merge_group:
+    checks_requested: []
+
+# Least-privilege default; no job in CI needs write access to the repository.
+permissions:
+  contents: read
+
+# Cancel superseded runs immediately on feature branches/PRs for fast feedback.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CI: "true"
+  FORCE_COLOR: "1"
+
+jobs:
+  fast-feedback:
+    name: Fast Feedback (Typecheck & Workflow Policy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Validate CI/CD workflow security & DAG policy
+        run: npm run verify:workflows
+
+  unit-tests:
+    name: Unit Tests
+    needs: [fast-feedback]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Run unit tests
+        run: npm run test
+
+  edge-cases:
+    name: Edge-Case & Contract Checks
+    needs: [fast-feedback]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Run edge-case test suite
+        run: npm run test:edge
+
+  static-guards:
+    name: Static Guards & Secret Hygiene
+    needs: [fast-feedback]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Run repository edge-case & security guards
+        run: npm run verify:guards
+
+  build-and-smoke:
+    name: Build & Smoke Test
+    needs: [fast-feedback]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Build production artifact
+        run: npm run build
+
+      - name: Verify bundle guards against dist/
+        run: npm run verify:guards -- --check-dist
+
+      - name: Run HTTP smoke & malformed-path edge-case checks
+        run: npm run verify:smoke
+
+      - name: Upload built artifact for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-build-${{ github.sha }}
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
+
+  ci-summary:
+    name: Pipeline Summary
+    needs: [fast-feedback, unit-tests, edge-cases, static-guards, build-and-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      FAST_FEEDBACK: ${{ needs.fast-feedback.result }}
+      UNIT_TESTS: ${{ needs.unit-tests.result }}
+      EDGE_CASES: ${{ needs.edge-cases.result }}
+      STATIC_GUARDS: ${{ needs.static-guards.result }}
+      BUILD_SMOKE: ${{ needs.build-and-smoke.result }}
+    steps:
+      - name: Write summary report
+        run: |
+          {
+            echo "## CI Pipeline Summary"
+            echo ""
+            echo "| Stage | Status |"
+            echo "| --- | --- |"
+            echo "| Fast Feedback (Typecheck & Workflow Policy) | \`${FAST_FEEDBACK}\` |"
+            echo "| Unit Tests | \`${UNIT_TESTS}\` |"
+            echo "| Edge-Case & Contract Checks | \`${EDGE_CASES}\` |"
+            echo "| Static Guards & Secret Hygiene | \`${STATIC_GUARDS}\` |"
+            echo "| Build & Smoke Test | \`${BUILD_SMOKE}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${FAST_FEEDBACK}" != "success" ] || \
+             [ "${UNIT_TESTS}" != "success" ] || \
+             [ "${EDGE_CASES}" != "success" ] || \
+             [ "${STATIC_GUARDS}" != "success" ] || \
+             [ "${BUILD_SMOKE}" != "success" ]; then
+            echo "One or more required CI checks failed." >&2
+            exit 1
+          fi

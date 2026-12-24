@@ -1,0 +1,36 @@
+title = "Repository Secret Scanning Policy"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "google-api-key"
+description = "Google / Gemini API key"
+regex = '''AIza[0-9A-Za-z\-_]{35}'''
+tags = ["key", "google", "gemini"]
+
+[[rules]]
+id = "generic-private-key-block"
+description = "PEM private key material"
+regex = '''-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----'''
+tags = ["key", "private-key"]
+
+[[rules]]
+id = "hardcoded-bearer-token"
+description = "Literal Bearer JWT token committed in source"
+regex = '''Bearer\s+eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+'''
+tags = ["token", "jwt"]
+
+[allowlist]
+description = "Allow documentation placeholders and example env file"
+paths = [
+  '''^\.env\.example$''',
+  '''^tests/''',
+  '''^PIPELINE\.md$''',
+]
+regexes = [
+  '''MY_GEMINI_API_KEY''',
+  '''MY_APP_URL''',
+  '''EXAMPLE_[A-Z0-9_]+''',
+  '''<REDACTED>''',
+]

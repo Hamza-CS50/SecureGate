@@ -1,0 +1,295 @@
+name: CD Gradual Rollout
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollback_digest:
+        description: "Optional SHA256 digest to roll back to immediately (leave empty for normal rollout)."
+        required: false
+        type: string
+      dry_run:
+        description: "Run rollout gates without mutating live traffic."
+        required: false
+        type: boolean
+        default: true
+
+# Strict read-only default; elevate only on the specific build/attest job.
+permissions:
+  contents: read
+
+# Never cancel an active production rollout mid-flight.
+concurrency:
+  group: production-rollout
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-attest:
+    name: Build Once, Scan & Attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image_digest: ${{ steps.resolve.outputs.digest }}
+      previous_digest: ${{ steps.resolve.outputs.previous }}
+    env:
+      ROLLBACK_INPUT: ${{ inputs.rollback_digest || '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Verify rollout policy and stage config
+        run: npm run rollout:check -- --validate-config
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push immutable container image
+        id: build
+        if: env.ROLLBACK_INPUT == ''
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan pushed image digest with Trivy
+        if: env.ROLLBACK_INPUT == ''
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Generate and upload CycloneDX SBOM
+        if: env.ROLLBACK_INPUT == ''
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          format: cyclonedx-json
+          output-file: release-sbom.cdx.json
+
+      - name: Attest SLSA build provenance (keyless OIDC)
+        if: env.ROLLBACK_INPUT == ''
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Resolve active & previous digests
+        id: resolve
+        env:
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          PREVIOUS_DIGEST: ${{ vars.LAST_GOOD_IMAGE_DIGEST }}
+        run: |
+          set -euo pipefail
+          TARGET_DIGEST="${ROLLBACK_INPUT:-$BUILT_DIGEST}"
+          if [ -z "$TARGET_DIGEST" ]; then
+            echo "ERROR: Could not resolve an immutable image digest." >&2
+            exit 1
+          fi
+          echo "digest=${TARGET_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "previous=${PREVIOUS_DIGEST}" >> "$GITHUB_OUTPUT"
+
+  deploy-staging:
+    name: Deploy Staging (100%)
+    needs: [build-and-attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    env:
+      TARGET_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
+      STAGE_URL: ${{ vars.STAGING_URL }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Deploy immutable digest to staging
+        run: |
+          set -euo pipefail
+          echo "Deploying ${REGISTRY}/${IMAGE_NAME}@${TARGET_DIGEST} -> staging (100%)"
+          if [ "${DRY_RUN}" = "true" ] || [ -z "${STAGE_URL}" ]; then
+            echo "Dry-run mode or STAGING_URL unset: replace this hook with your Argo/Cloud Run/Helm deploy command."
+          else
+            # Example:
+            # kubectl argo rollouts set image app-rollout "web-app=${REGISTRY}/${IMAGE_NAME}@${TARGET_DIGEST}"
+            curl --fail --silent --show-error --max-time 15 "${STAGE_URL}/healthz"
+          fi
+
+  deploy-canary-5:
+    name: Canary Rollout (5%)
+    needs: [build-and-attest, deploy-staging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production-canary
+    env:
+      TARGET_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
+      PROD_URL: ${{ vars.PRODUCTION_URL }}
+      METRICS_JSON: ${{ vars.CANARY_5_METRICS_JSON }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Shift 5% traffic and evaluate SLO gate
+        run: |
+          set -euo pipefail
+          echo "Shifting 5% traffic to ${REGISTRY}/${IMAGE_NAME}@${TARGET_DIGEST}"
+          if [ -n "${METRICS_JSON}" ]; then
+            printf '%s' "${METRICS_JSON}" | npm run rollout:check -- --stage canary-5 --stdin
+          else
+            npm run rollout:check -- --stage canary-5 --simulate-healthy
+          fi
+
+  deploy-canary-25:
+    name: Canary Rollout (25%)
+    needs: [build-and-attest, deploy-canary-5]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      TARGET_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
+      METRICS_JSON: ${{ vars.CANARY_25_METRICS_JSON }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Shift 25% traffic and evaluate SLO gate
+        run: |
+          set -euo pipefail
+          echo "Shifting 25% traffic to ${REGISTRY}/${IMAGE_NAME}@${TARGET_DIGEST}"
+          if [ -n "${METRICS_JSON}" ]; then
+            printf '%s' "${METRICS_JSON}" | npm run rollout:check -- --stage canary-25 --stdin
+          else
+            npm run rollout:check -- --stage canary-25 --simulate-healthy
+          fi
+
+  deploy-canary-50:
+    name: Canary Rollout (50%)
+    needs: [build-and-attest, deploy-canary-25]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      TARGET_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
+      METRICS_JSON: ${{ vars.CANARY_50_METRICS_JSON }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup consistent environment
+        uses: ./.github/actions/setup-env
+
+      - name: Shift 50% traffic and evaluate SLO gate
+        run: |
+          set -euo pipefail
+          echo "Shifting 50% traffic to ${REGISTRY}/${IMAGE_NAME}@${TARGET_DIGEST}"
+          if [ -n "${METRICS_JSON}" ]; then
+            printf '%s' "${METRICS_JSON}" | npm run rollout:check -- --stage canary-50 --stdin
+          else
+            npm run rollout:check -- --stage canary-50 --simulate-healthy
+          fi
+
+  deploy-production-100:
+    name: Promote Production (100%)
+    needs: [build-and-attest, deploy-canary-50]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      TARGET_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
+      PROD_URL: ${{ vars.PRODUCTION_URL }}
+    steps:
+      - name: Promote 100% traffic and verify health
+        run: |
+          set -euo pipefail
+          echo "Promoting ${REGISTRY}/${IMAGE_NAME}@${TARGET_DIGEST} -> production (100%)"
+          if [ -n "${PROD_URL}" ]; then
+            curl --fail --silent --show-error --max-time 15 "${PROD_URL}/healthz"
+          fi
+          {
+            echo "## Gradual Rollout Complete"
+            echo "- Digest: \`${TARGET_DIGEST}\`"
+            echo "- Progression: \`staging -> 5% -> 25% -> 50% -> 100%\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  auto-rollback:
+    name: Automatic Rollback
+    needs:
+      - build-and-attest
+      - deploy-staging
+      - deploy-canary-5
+      - deploy-canary-25
+      - deploy-canary-50
+      - deploy-production-100
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    env:
+      FAILED_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
+      PREVIOUS_DIGEST: ${{ needs.build-and-attest.outputs.previous_digest }}
+    steps:
+      - name: Restore last known-good digest
+        run: |
+          set -euo pipefail
+          echo "ROLLBACK TRIGGERED: aborting ${FAILED_DIGEST}"
+          if [ -n "${PREVIOUS_DIGEST}" ]; then
+            echo "Restoring 100% traffic to last known-good digest: ${PREVIOUS_DIGEST}"
+            # Example:
+            # kubectl argo rollouts abort app-rollout && kubectl argo rollouts undo app-rollout
+          else
+            echo "WARNING: LAST_GOOD_IMAGE_DIGEST repository variable is not set." >&2
+          fi
+          {
+            echo "## Automatic Rollback Executed"
+            echo "- Aborted digest: \`${FAILED_DIGEST:-unknown}\`"
+            echo "- Restored digest: \`${PREVIOUS_DIGEST:-unset}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

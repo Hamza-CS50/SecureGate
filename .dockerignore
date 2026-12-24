@@ -1,0 +1,28 @@
+# Dependencies and build outputs
+node_modules
+dist
+coverage
+.playwright-cli
+tmp
+*.log
+
+# Version control & editor metadata
+.git
+.github
+.vscode
+.idea
+.devcontainer
+
+# Local environment files and secrets (never copy into images)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Documentation & OS noise
+*.md
+.DS_Store
+Thumbs.db
