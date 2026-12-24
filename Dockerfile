@@ -51,7 +51,7 @@ RUN npm run lint && npm run test:all && npm run verify:guards && npm run build
 # -----------------------------------------------------------------------------
 # Stage 4: Hardened minimal non-root production runtime
 # -----------------------------------------------------------------------------
-FROM nginx:1.27.5-alpine3.21 AS runtime
+FROM nginx:1.28.0-alpine3.21 AS runtime
 
 # Create writable temp paths for non-root execution (read-only rootfs compatible).
 RUN set -eux; \
